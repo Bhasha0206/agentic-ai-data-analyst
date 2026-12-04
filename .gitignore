@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+.venv-langgraph-test/
+venv/
+
+# Environment variables
+.env
+.env.*
+
+# IDE
+.vscode/
+.idea/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Generated charts
+data/processed/charts/*.png
+
+# Evaluation outputs
+evaluation/results/*.json
+
+# OS
+.DS_Store
+Thumbs.db
