@@ -1,5 +1,6 @@
 
 import json
+import re
 from typing import Any, TypedDict
 
 from langgraph.graph import StateGraph, END
@@ -14,6 +15,83 @@ from src.agent.agent import (
 
 
 MAX_TOOL_ROUNDS = 3
+
+
+def detect_requested_chart(question: str) -> str | None:
+    """Identify a chart type explicitly requested in the question."""
+
+    text = question.lower()
+
+    chart_requested = re.search(
+        r"\b(chart|graph|plot|visuali[sz]ation|visuali[sz]e)\b",
+        text,
+    )
+    if not chart_requested:
+        return None
+
+    if re.search(r"\b(country|countries|geograph|market)\b", text):
+        return "create_country_revenue_chart"
+
+    if re.search(r"\b(month|monthly|trend|over time)\b", text):
+        return "create_monthly_revenue_chart"
+
+    if re.search(r"\b(product|products|top five|top 5)\b", text):
+        return "create_top_products_chart"
+
+    return None
+
+
+def ensure_requested_chart(
+    question: str,
+    tool_results: list[dict],
+) -> list[dict]:
+    """Run an explicitly requested chart tool if the LLM skipped it."""
+
+    chart_tool = detect_requested_chart(question)
+    if chart_tool is None:
+        return tool_results
+
+    # Do not execute the same chart tool twice in one request.
+    attempted = any(
+        isinstance(item, dict) and item.get("tool") == chart_tool
+        for item in tool_results
+    )
+    if attempted:
+        return tool_results
+
+    arguments = {}
+    if (
+        chart_tool == "create_top_products_chart"
+        and re.search(r"\b(top five|top 5|five)\b", question.lower())
+    ):
+        arguments = {"limit": 5}
+
+    tool_call = {
+        "type": "function",
+        "function": {
+            "name": chart_tool,
+            "arguments": arguments,
+        },
+    }
+
+    try:
+        chart_result = execute_tool(tool_call)
+        if not isinstance(chart_result, dict):
+            chart_result = {
+                "success": False,
+                "error": "Chart tool returned an invalid result.",
+            }
+    except Exception as error:
+        chart_result = {
+            "success": False,
+            "error": str(error),
+        }
+
+    tool_results.append({
+        "tool": chart_tool,
+        "result": chart_result,
+    })
+    return tool_results
 
 
 # --------------------------------------------------
@@ -278,6 +356,13 @@ ADDITIONAL FINAL ANSWER REQUIREMENTS:
 
         tool_results = result.get("tool_results", [])
 
+        # If the user explicitly requested a chart but the LLM
+        # skipped the chart tool, execute the matching chart tool.
+        tool_results = ensure_requested_chart(
+            question,
+            tool_results,
+        )
+
         # Identify unsuccessful tool executions.
         tool_errors = [
             item
@@ -318,6 +403,37 @@ ADDITIONAL FINAL ANSWER REQUIREMENTS:
             answer,
             tool_results,
         )
+
+        # Do not let the model claim a chart was generated unless
+        # the requested chart tool succeeded and returned a path.
+        requested_chart = detect_requested_chart(question)
+        if requested_chart:
+            chart_result = next(
+                (
+                    item.get("result", {})
+                    for item in tool_results
+                    if isinstance(item, dict)
+                    and item.get("tool") == requested_chart
+                ),
+                {},
+            )
+
+            chart_succeeded = (
+                isinstance(chart_result, dict)
+                and chart_result.get("success") is True
+                and bool(chart_result.get("chart"))
+            )
+
+            if not chart_succeeded:
+                answer = re.sub(
+                    r"(?i)[^\n.]*chart[^\n.]*generated[^\n.]*\.?",
+                    "",
+                    answer,
+                ).strip()
+                answer += (
+                    "\n\nChart generation failed. "
+                    "Check the chart tool execution details."
+                )
 
         success = (
             result.get("status") == "completed"
